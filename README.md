@@ -8,6 +8,7 @@ A terminal agent that uses Claude, keeps conversation history in memory, and can
 atlas-agent/
 ├── src/atlas_agent/  # Agent loop and tools
 ├── src/atlas_cli/    # Interactive terminal interface
+├── tests/            # Offline agent tests
 ├── .env.example      # API configuration template
 └── pyproject.toml    # Project settings and dependencies
 ```
@@ -41,3 +42,11 @@ uv run atlas-cli
 ```
 
 Try “What time is it in UTC?” Type `exit` or `quit` to end the session.
+
+## Testing
+
+Run the offline tests for conversation history, tool calls, errors, and iteration limits.
+
+```sh
+uv run pytest -q
+```
