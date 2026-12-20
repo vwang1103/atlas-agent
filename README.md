@@ -1,12 +1,12 @@
 # AtlasAgent
 
-A Python client for Claude. Each call to `chat()` sends the conversation so far and saves the completed turn.
+A Python agent that can ask Claude to use a UTC clock and return an answer in up to 20 model calls per turn.
 
 ## Project structure
 
 ```text
 atlas-agent/
-├── src/atlas_agent/  # Model calls and conversation history
+├── src/atlas_agent/  # Agent loop and tools
 ├── .env.example      # API configuration template
 └── pyproject.toml    # Project settings and dependencies
 ```
