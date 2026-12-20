@@ -1,12 +1,13 @@
 # AtlasAgent
 
-A Python agent that can ask Claude to use a UTC clock and return an answer in up to 20 model calls per turn.
+A terminal agent that uses Claude, keeps conversation history in memory, and can check the UTC time. Each turn allows up to 20 model calls.
 
 ## Project structure
 
 ```text
 atlas-agent/
 ├── src/atlas_agent/  # Agent loop and tools
+├── src/atlas_cli/    # Interactive terminal interface
 ├── .env.example      # API configuration template
 └── pyproject.toml    # Project settings and dependencies
 ```
@@ -30,4 +31,13 @@ These checks run without an API key.
 uv run python -c "from atlas_agent.loop import chat"
 uv run ruff check .
 uv run ruff format --check .
+uv run atlas-cli --help
 ```
+
+## CLI
+
+```sh
+uv run atlas-cli
+```
+
+Try “What time is it in UTC?” Type `exit` or `quit` to end the session.
