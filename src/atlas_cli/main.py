@@ -9,9 +9,11 @@ from anthropic.types import MessageParam
 from dotenv import load_dotenv
 
 from atlas_agent.loop import chat
+from atlas_agent.tools.builtin import create_default_registry
+from atlas_agent.tools.runtime import ToolRuntime
 
 
-def run_session(client: Anthropic, model: str) -> None:
+def run_session(client: Anthropic, model: str, runtime: ToolRuntime):
     messages: list[MessageParam] = []
     print("AtlasAgent • Type exit or quit to leave.")
     while True:
@@ -20,10 +22,12 @@ def run_session(client: Anthropic, model: str) -> None:
             if prompt.lower() in {"exit", "quit"}:
                 return
             if prompt:
-                print(chat(client, model, messages, prompt))
+                print(chat(client, model, messages, prompt, runtime))
+
         except (EOFError, KeyboardInterrupt):
             print()
             return
+
         except (APIError, RuntimeError) as exc:
             print(f"Turn failed: {exc}", file=sys.stderr)
 
@@ -31,6 +35,7 @@ def run_session(client: Anthropic, model: str) -> None:
 def main() -> int:
     parser = ArgumentParser(description="Start an interactive AtlasAgent session.")
     parser.parse_args()
+
     load_dotenv(".env")
     key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     model = os.getenv("ANTHROPIC_MODEL", "").strip()
@@ -38,8 +43,13 @@ def main() -> int:
         parser.error(
             "Set ANTHROPIC_API_KEY and ANTHROPIC_MODEL in .env or the environment."
         )
+
+    registry = create_default_registry()
+    runtime = ToolRuntime(registry)
+
     with Anthropic(api_key=key) as client:
-        run_session(client, model)
+        run_session(client, model, runtime)
+
     return 0
 
 

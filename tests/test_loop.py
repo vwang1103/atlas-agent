@@ -4,9 +4,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from anthropic.types import TextBlock, ToolUseBlock
+from anthropic.types import MessageParam, TextBlock, ToolUseBlock
 
 from atlas_agent.loop import agent_loop, chat
+from atlas_agent.tools.builtin import create_default_registry
+from atlas_agent.tools.runtime import ToolRuntime
+
+
+@pytest.fixture
+def runtime():
+    return ToolRuntime(create_default_registry())
 
 
 def reply(reason, *blocks):
@@ -21,13 +28,13 @@ def answer(text):
     return reply("end_turn", TextBlock(type="text", text=text))
 
 
-def test_follow_up_includes_previous_turn():
+def test_follow_up_includes_previous_turn(runtime):
     client = Mock()
     first = answer("Understood.")
     client.messages.create.side_effect = [first, answer("42")]
-    history = []
-    chat(client, "test", history, "Remember 42.")
-    assert chat(client, "test", history, "Which number?") == "42"
+    history: list[MessageParam] = []
+    chat(client, "test", history, "Remember 42.", runtime)
+    assert chat(client, "test", history, "Which number?", runtime) == "42"
     assert client.messages.create.call_args.kwargs["messages"] == [
         {"role": "user", "content": "Remember 42."},
         {"role": "assistant", "content": first.content},
@@ -37,14 +44,15 @@ def test_follow_up_includes_previous_turn():
 
 def test_tool_results_and_errors_return_together_on_last_allowed_step(monkeypatch):
     now = "2026-01-01T00:00:00+00:00"
-    monkeypatch.setattr("atlas_agent.tools.get_current_time", lambda: now)
+    monkeypatch.setattr("atlas_agent.tools.builtin.get_current_time", lambda _: now)
+    runtime = ToolRuntime(create_default_registry())
     client = Mock()
     request = reply("tool_use", tool("a"), tool("b", "unknown"), tool("c", zone="UTC"))
     final = answer("Midnight UTC.")
     client.messages.create.side_effect = [request, final]
-    history = [{"role": "user", "content": "Time?"}]
+    history: list[MessageParam] = [{"role": "user", "content": "Time?"}]
 
-    assert agent_loop(client, "test", history, max_steps=2) == "Midnight UTC."
+    assert agent_loop(client, "test", history, runtime, max_steps=2) == "Midnight UTC."
     sent = client.messages.create.call_args.kwargs["messages"]
     assert sent == history[:-1]
     assert sent[1] == {"role": "assistant", "content": request.content}
@@ -55,21 +63,21 @@ def test_tool_results_and_errors_return_together_on_last_allowed_step(monkeypatc
     assert [result["is_error"] for result in results] == [False, True, True]
     assert results[0]["content"] == now
     assert "Unknown tool" in results[1]["content"]
-    assert "takes no arguments" in results[2]["content"]
+    assert "Validation error" in results[2]["content"]
     assert history[-1] == {"role": "assistant", "content": final.content}
 
 
 @pytest.mark.parametrize("limit", [0, 1, 3])
-def test_repeated_tool_calls_stop_at_limit_without_saving_turn(limit):
+def test_repeated_tool_calls_stop_at_limit_without_saving_turn(runtime, limit):
     client = Mock()
     client.messages.create.return_value = reply("tool_use", tool("a"))
-    history = [
+    history: list[MessageParam] = [
         {"role": "user", "content": "Hi"},
         {"role": "assistant", "content": "Hello"},
     ]
     before = history.copy()
     with pytest.raises(RuntimeError, match="Maximum agent steps exceeded"):
-        chat(client, "test", history, "Time?", max_steps=limit)
+        chat(client, "test", history, "Time?", runtime, max_steps=limit)
     assert client.messages.create.call_count == limit
     assert history == before
 
@@ -82,10 +90,10 @@ def test_repeated_tool_calls_stop_at_limit_without_saving_turn(limit):
         (answer(" "), "no text"),
     ],
 )
-def test_invalid_response_leaves_history_unchanged(response, error):
+def test_invalid_response_leaves_history_unchanged(runtime, response, error):
     client = Mock()
     client.messages.create.return_value = response
-    history = []
+    history: list[MessageParam] = []
     with pytest.raises(RuntimeError, match=error):
-        chat(client, "test", history, "Hello")
+        chat(client, "test", history, "Hello", runtime)
     assert history == []
