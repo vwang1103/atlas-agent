@@ -1,13 +1,22 @@
+import json
 import os
 import re
+import selectors
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from atlas_agent.sandbox.contracts import SandboxConfig, SandboxError
-from atlas_agent.sandbox.snapshot import WorkspaceSnapshot
+from atlas_agent.sandbox.contracts import (
+    ExecutionResult,
+    ExecutionStatus,
+    SandboxConfig,
+    SandboxError,
+)
+from atlas_agent.sandbox.output import BoundedOutput
+from atlas_agent.sandbox.snapshot import WorkspaceSnapshot, create_snapshot
 from atlas_agent.workspace import Workspace
 
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
@@ -42,14 +51,18 @@ class DockerTestRunner:
         self.docker = docker
 
     @staticmethod
-    def _inspect(args: list[str]) -> str:
+    def _docker_env() -> dict[str, str]:
         env = os.environ.copy()
         for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY"):
             env.pop(key, None)
+        return env
+
+    def _control(self, args: list[str]) -> str:
+        """Bound Docker management calls separately from test execution."""
         try:
             result = subprocess.run(
                 args,
-                env=env,
+                env=self._docker_env(),
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -57,7 +70,7 @@ class DockerTestRunner:
             )
         except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
             raise SandboxError(
-                "Docker inspection failed. Check context, daemon and local image."
+                "Docker management operation failed. Check context, daemon and image."
             ) from exc
         return result.stdout.strip()
 
@@ -75,7 +88,7 @@ class DockerTestRunner:
             raise SandboxError("Invalid image reference")
 
         docker = self._docker_args()
-        endpoint = self._inspect(
+        endpoint = self._control(
             [
                 docker[0],
                 "context",
@@ -89,7 +102,7 @@ class DockerTestRunner:
             raise SandboxError("Docker context does not use the approved local socket")
         if not self.docker.socket.is_socket():
             raise SandboxError("Local Docker socket unavailable")
-        image_id = self._inspect(
+        image_id = self._control(
             [*docker, "image", "inspect", "--format", "{{.Id}}", image]
         )
         if not _IMAGE_ID.fullmatch(image_id):
@@ -122,6 +135,7 @@ class DockerTestRunner:
             *self._docker_args(),
             "create",
             f"--name={name}",
+            f"--label=atlas.execution={name}",
             "--pull=never",
             "--network=none",
             "--read-only",
@@ -148,3 +162,148 @@ class DockerTestRunner:
             "tests",
             "-v",
         ]
+
+    def _start_and_capture(
+        self, container_id: str, stdout: BoundedOutput, stderr: BoundedOutput
+    ) -> None:
+        """Drain both pipes even after their retention limits are reached."""
+        deadline = time.monotonic() + self.config.limits.timeout_seconds
+        process = subprocess.Popen(
+            [*self._docker_args(), "start", "--attach", container_id],
+            env=self._docker_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert process.stdout is not None and process.stderr is not None
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ, stdout)
+                selector.register(process.stderr, selectors.EVENT_READ, stderr)
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    for key, _ in selector.select(remaining):
+                        chunk = os.read(key.fd, 65536)
+                        if chunk:
+                            key.data.append(chunk)
+                        else:
+                            selector.unregister(key.fileobj)
+            try:
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError from exc
+        finally:
+            process.stdout.close()
+            process.stderr.close()
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+    def _inspect_state(self, container_id: str) -> tuple[ExecutionStatus, int]:
+        raw = self._control(
+            [
+                *self._docker_args(),
+                "container",
+                "inspect",
+                "--format",
+                "{{json .State}}",
+                container_id,
+            ]
+        )
+        state = json.loads(raw)
+        if not isinstance(state, dict) or state.get("Status") != "exited":
+            raise SandboxError("Container did not reach the exited state")
+        code = state.get("ExitCode")
+        if type(code) is not int:
+            raise SandboxError("Missing container exit code")
+        if state.get("OOMKilled") is True:
+            return ExecutionStatus.RESOURCE_LIMIT, code
+        if state.get("Error"):
+            raise SandboxError("Container execution failed")
+        return ExecutionStatus.COMPLETED, code
+
+    def _cleanup(self, name: str, container_id: str | None) -> None:
+        """Recover ownership by unique label if creation was interrupted."""
+        try:
+            if container_id is None:
+                container_id = self._control(
+                    [
+                        *self._docker_args(),
+                        "ps",
+                        "--all",
+                        "--no-trunc",
+                        "--filter",
+                        f"label=atlas.execution={name}",
+                        "--format",
+                        "{{.ID}}",
+                    ]
+                )
+                if not container_id:
+                    return
+            if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+                raise SandboxError("Ambiguous container identity")
+            self._control(
+                [*self._docker_args(), "rm", "--force", "--volumes", container_id]
+            )
+        except SandboxError as exc:
+            raise SandboxError(
+                f"Container cleanup could not be confirmed: {name}"
+            ) from exc
+
+    def _execute_snapshot(
+        self,
+        snapshot: WorkspaceSnapshot,
+        image_id: str,
+        stdout: BoundedOutput,
+        stderr: BoundedOutput,
+    ) -> tuple[ExecutionStatus, int]:
+        name = self.container_name()
+        command = self.build_create_args(snapshot, name, image_id)
+        container_id = None
+        try:
+            created = self._control(command)
+            if not re.fullmatch(r"[0-9a-f]{64}", created):
+                raise SandboxError("Invalid container ID")
+            container_id = created
+            self._start_and_capture(container_id, stdout, stderr)
+            return self._inspect_state(container_id)
+        finally:
+            self._cleanup(name, container_id)
+
+    def run_tests(self) -> ExecutionResult:
+        """Run the fixed suite in a fresh container without a host fallback."""
+        started = time.monotonic()
+        stdout = BoundedOutput(self.config.limits.max_output_bytes)
+        stderr = BoundedOutput(self.config.limits.max_output_bytes)
+        exit_code = None
+        try:
+            image_id = self.check_available()
+            with create_snapshot(self.workspace, self.config) as snapshot:
+                status, exit_code = self._execute_snapshot(
+                    snapshot, image_id, stdout, stderr
+                )
+        except TimeoutError:
+            status = ExecutionStatus.TIMED_OUT
+        except KeyboardInterrupt:
+            status = ExecutionStatus.CANCELLED
+        except (
+            SandboxError,
+            OSError,
+            subprocess.SubprocessError,
+            json.JSONDecodeError,
+        ) as exc:
+            status = ExecutionStatus.INFRA_ERROR
+            stderr = BoundedOutput(self.config.limits.max_output_bytes)
+            stderr.append(str(exc).encode("utf-8", errors="replace"))
+
+        return ExecutionResult(
+            status=status,
+            exit_code=exit_code,
+            stdout=stdout.text,
+            stderr=stderr.text,
+            duration_seconds=time.monotonic() - started,
+            stdout_truncated=stdout.truncated,
+            stderr_truncated=stderr.truncated,
+        )
