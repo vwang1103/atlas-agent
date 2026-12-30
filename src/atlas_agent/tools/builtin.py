@@ -2,7 +2,9 @@
 
 from datetime import UTC, datetime
 
+from atlas_agent.tools.filesystem import register_filesystem_tools
 from atlas_agent.tools.registry import Tool, ToolRegistry
+from atlas_agent.workspace import Workspace
 
 
 def get_current_time(_args: dict) -> str:
@@ -11,11 +13,11 @@ def get_current_time(_args: dict) -> str:
 
 
 def add(arguments: dict) -> str:
-    """Return the sum of two numbers 'a' and 'b' from the arguments."""
+    """Return the sum of two numbers."""
     return str(arguments["a"] + arguments["b"])
 
 
-def create_default_registry() -> ToolRegistry:
+def create_default_registry(workspace: Workspace) -> ToolRegistry:
     registry = ToolRegistry()
 
     registry.register(
@@ -51,5 +53,7 @@ def create_default_registry() -> ToolRegistry:
             is_concurrency_safe=True,
         )
     )
+
+    register_filesystem_tools(registry, workspace)
 
     return registry

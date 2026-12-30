@@ -15,7 +15,8 @@ from atlas_agent.workspace import Workspace
 
 @pytest.fixture
 def runtime(tmp_path):
-    return ToolRuntime(create_default_registry(), PermissionPolicy(Workspace(tmp_path)))
+    workspace = Workspace(tmp_path)
+    return ToolRuntime(create_default_registry(workspace), PermissionPolicy(workspace))
 
 
 def reply(reason, *blocks):
@@ -49,8 +50,9 @@ def test_tool_results_and_errors_return_together_on_last_allowed_step(
 ):
     now = "2026-01-01T00:00:00+00:00"
     monkeypatch.setattr("atlas_agent.tools.builtin.get_current_time", lambda _: now)
+    workspace = Workspace(tmp_path)
     runtime = ToolRuntime(
-        create_default_registry(), PermissionPolicy(Workspace(tmp_path))
+        create_default_registry(workspace), PermissionPolicy(workspace)
     )
     client = Mock()
     request = reply("tool_use", tool("a"), tool("b", "unknown"), tool("c", zone="UTC"))

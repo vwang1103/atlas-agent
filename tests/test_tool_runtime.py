@@ -56,7 +56,7 @@ def test_invalid_schema_rejected_before_registration():
     "arguments", [{"a": 1}, {"a": "1", "b": 2}, {"a": 1, "b": 2, "extra": 3}]
 )
 def test_invalid_arguments_never_reach_handler(arguments, policy):
-    registry = create_default_registry()
+    registry = create_default_registry(policy.workspace)
     tool = registry.get("add")
     assert tool is not None
     handler = Mock()
@@ -67,7 +67,7 @@ def test_invalid_arguments_never_reach_handler(arguments, policy):
 
 
 def test_batch_isolates_errors_and_preserves_call_ids(policy):
-    registry = create_default_registry()
+    registry = create_default_registry(policy.workspace)
     registry.register(
         Tool(
             "fail",

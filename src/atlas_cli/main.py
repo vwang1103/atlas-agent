@@ -51,8 +51,9 @@ def main() -> int:
             "Set ANTHROPIC_API_KEY and ANTHROPIC_MODEL in .env or the environment."
         )
 
-    registry = create_default_registry()
-    policy = PermissionPolicy(Workspace(Path.cwd()))
+    workspace = Workspace(Path.cwd())
+    registry = create_default_registry(workspace)
+    policy = PermissionPolicy(workspace)
     runtime = ToolRuntime(registry, policy)
 
     with Anthropic(api_key=key) as client:
