@@ -7,13 +7,15 @@ import pytest
 from anthropic.types import MessageParam, TextBlock, ToolUseBlock
 
 from atlas_agent.loop import agent_loop, chat
+from atlas_agent.permissions import PermissionPolicy
 from atlas_agent.tools.builtin import create_default_registry
 from atlas_agent.tools.runtime import ToolRuntime
+from atlas_agent.workspace import Workspace
 
 
 @pytest.fixture
-def runtime():
-    return ToolRuntime(create_default_registry())
+def runtime(tmp_path):
+    return ToolRuntime(create_default_registry(), PermissionPolicy(Workspace(tmp_path)))
 
 
 def reply(reason, *blocks):
@@ -42,10 +44,14 @@ def test_follow_up_includes_previous_turn(runtime):
     ]
 
 
-def test_tool_results_and_errors_return_together_on_last_allowed_step(monkeypatch):
+def test_tool_results_and_errors_return_together_on_last_allowed_step(
+    monkeypatch, tmp_path
+):
     now = "2026-01-01T00:00:00+00:00"
     monkeypatch.setattr("atlas_agent.tools.builtin.get_current_time", lambda _: now)
-    runtime = ToolRuntime(create_default_registry())
+    runtime = ToolRuntime(
+        create_default_registry(), PermissionPolicy(Workspace(tmp_path))
+    )
     client = Mock()
     request = reply("tool_use", tool("a"), tool("b", "unknown"), tool("c", zone="UTC"))
     final = answer("Midnight UTC.")

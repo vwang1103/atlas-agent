@@ -1,8 +1,10 @@
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from jsonschema import Draft202012Validator, ValidationError
 
+from atlas_agent.permissions import Decision, PermissionPolicy
 from atlas_agent.tools.registry import ToolRegistry
 
 
@@ -21,8 +23,15 @@ class ToolResult:
 
 
 class ToolRuntime:
-    def __init__(self, registry: ToolRegistry):
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        policy: PermissionPolicy,
+        approve: Callable[[ToolCall], bool] | None = None,
+    ):
         self.tool_registry = registry
+        self.policy = policy
+        self.approve = approve
 
     def schemas(self) -> list[dict]:
         return self.tool_registry.schemas()
@@ -49,7 +58,28 @@ class ToolRuntime:
                 is_error=True,
             )
 
-        # Execute the tool's handler with the validated arguments
+        # Evaluate the permission policy for the tool call.
+        decision = self.policy.evaluate(tool, call.arguments)
+        if decision is Decision.ASK:
+            try:
+                approved = self.approve is not None and self.approve(call) is True
+            except Exception:  # noqa: BLE001 - Fail closed on approval errors.
+                approved = False
+
+            if not approved:
+                return ToolResult(
+                    tool_call_id=call.id,
+                    content="Operation was not approved",
+                    is_error=True,
+                )
+        elif decision is not Decision.ALLOW:
+            return ToolResult(
+                tool_call_id=call.id,
+                content="Operation denied by permission policy",
+                is_error=True,
+            )
+
+        # Execute the tool's handler with the validated and authorized arguments
         try:
             output = tool.handler(call.arguments)
         except Exception as e:  # noqa: BLE001 - Report handler failures to the agent.
@@ -76,7 +106,14 @@ class ToolRuntime:
         for call in calls:
             tool = self.tool_registry.get(call.name)
 
-            if tool and tool.is_concurrency_safe:
+            can_parallelize = (
+                tool is not None
+                and tool.is_read_only
+                and tool.is_concurrency_safe
+                and tool.name in {"add", "get_current_time"}
+            )
+
+            if can_parallelize:
                 batch.append(call)
             else:
                 # Finish pending parallel calls before exclusive execution.

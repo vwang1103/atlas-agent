@@ -3,14 +3,17 @@
 import os
 import sys
 from argparse import ArgumentParser
+from pathlib import Path
 
 from anthropic import Anthropic, APIError
 from anthropic.types import MessageParam
 from dotenv import load_dotenv
 
 from atlas_agent.loop import chat
+from atlas_agent.permissions import PermissionPolicy
 from atlas_agent.tools.builtin import create_default_registry
 from atlas_agent.tools.runtime import ToolRuntime
+from atlas_agent.workspace import Workspace
 
 
 def run_session(client: Anthropic, model: str, runtime: ToolRuntime):
@@ -49,7 +52,8 @@ def main() -> int:
         )
 
     registry = create_default_registry()
-    runtime = ToolRuntime(registry)
+    policy = PermissionPolicy(Workspace(Path.cwd()))
+    runtime = ToolRuntime(registry, policy)
 
     with Anthropic(api_key=key) as client:
         run_session(client, model, runtime)

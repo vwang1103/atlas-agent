@@ -6,18 +6,34 @@ from unittest.mock import Mock
 import pytest
 from jsonschema import SchemaError
 
+from atlas_agent.permissions import Decision, PermissionPolicy
 from atlas_agent.tools.builtin import create_default_registry
 from atlas_agent.tools.registry import Tool, ToolRegistry
 from atlas_agent.tools.runtime import ToolCall, ToolResult, ToolRuntime
+from atlas_agent.workspace import Workspace
 
 
-def test_registration_and_schema_exposure():
+class RuntimeTestPolicy(PermissionPolicy):
+    """Allow synthetic handlers only in this test module."""
+
+    def evaluate(self, tool: Tool, arguments: dict) -> Decision:
+        if tool.name in {"fail", "write"}:
+            return Decision.ALLOW
+        return super().evaluate(tool, arguments)
+
+
+@pytest.fixture
+def policy(tmp_path):
+    return RuntimeTestPolicy(Workspace(tmp_path))
+
+
+def test_registration_and_schema_exposure(policy):
     registry = ToolRegistry()
     tool = Tool("echo", "Echo arguments", {"type": "object"}, str)
     registry.register(tool)
     assert registry.get("echo") is tool
     assert registry.get("missing") is None
-    assert ToolRuntime(registry).schemas() == [
+    assert ToolRuntime(registry, policy).schemas() == [
         {
             "name": "echo",
             "description": "Echo arguments",
@@ -39,18 +55,18 @@ def test_invalid_schema_rejected_before_registration():
 @pytest.mark.parametrize(
     "arguments", [{"a": 1}, {"a": "1", "b": 2}, {"a": 1, "b": 2, "extra": 3}]
 )
-def test_invalid_arguments_never_reach_handler(arguments):
+def test_invalid_arguments_never_reach_handler(arguments, policy):
     registry = create_default_registry()
     tool = registry.get("add")
     assert tool is not None
     handler = Mock()
     tool.handler = handler
-    result = ToolRuntime(registry).execute(ToolCall("1", "add", arguments))
+    result = ToolRuntime(registry, policy).execute(ToolCall("1", "add", arguments))
     assert result.is_error and "Validation error" in result.content
     handler.assert_not_called()
 
 
-def test_batch_isolates_errors_and_preserves_call_ids():
+def test_batch_isolates_errors_and_preserves_call_ids(policy):
     registry = create_default_registry()
     registry.register(
         Tool(
@@ -61,7 +77,7 @@ def test_batch_isolates_errors_and_preserves_call_ids():
             is_concurrency_safe=True,
         )
     )
-    runtime = ToolRuntime(registry)
+    runtime = ToolRuntime(registry, policy)
     assert runtime.execute_batch([]) == []
     failed, total, missing = runtime.execute_batch(
         [
@@ -75,7 +91,7 @@ def test_batch_isolates_errors_and_preserves_call_ids():
     assert missing == ToolResult("3", "Unknown tool: missing", is_error=True)
 
 
-def test_parallel_calls_overlap_and_keep_request_order():
+def test_parallel_calls_overlap_and_keep_request_order(policy):
     ready = Barrier(2, timeout=5)
     second_ready = Event()
 
@@ -89,18 +105,25 @@ def test_parallel_calls_overlap_and_keep_request_order():
 
     registry = ToolRegistry()
     registry.register(
-        Tool("sync", "Synchronize", {}, synchronize, is_concurrency_safe=True)
+        Tool(
+            "add",
+            "Synchronize",
+            {},
+            synchronize,
+            is_read_only=True,
+            is_concurrency_safe=True,
+        )
     )
-    results = ToolRuntime(registry).execute_batch(
+    results = ToolRuntime(registry, policy).execute_batch(
         [
-            ToolCall("a", "sync", {"first": True}),
-            ToolCall("b", "sync", {"first": False}),
+            ToolCall("a", "add", {"first": True}),
+            ToolCall("b", "add", {"first": False}),
         ]
     )
     assert results == [ToolResult("a", "first"), ToolResult("b", "second")]
 
 
-def test_exclusive_write_separates_reads():
+def test_exclusive_write_separates_reads(policy):
     value = "before"
 
     def write(_args):
@@ -110,14 +133,21 @@ def test_exclusive_write_separates_reads():
 
     registry = ToolRegistry()
     registry.register(
-        Tool("read", "Read", {}, lambda _: value, is_concurrency_safe=True)
+        Tool(
+            "get_current_time",
+            "Read",
+            {},
+            lambda _: value,
+            is_read_only=True,
+            is_concurrency_safe=True,
+        )
     )
     registry.register(Tool("write", "Write", {}, write, is_edit=True))
-    results = ToolRuntime(registry).execute_batch(
+    results = ToolRuntime(registry, policy).execute_batch(
         [
-            ToolCall("a", "read", {}),
+            ToolCall("a", "get_current_time", {}),
             ToolCall("b", "write", {}),
-            ToolCall("c", "read", {}),
+            ToolCall("c", "get_current_time", {}),
         ]
     )
     assert results == [
