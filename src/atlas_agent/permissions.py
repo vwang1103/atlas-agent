@@ -32,6 +32,11 @@ class PermissionPolicy:
         if tool.name in {"add", "get_current_time"}:
             return Decision.ALLOW
 
+        if tool.name == "run_tests":
+            if self.mode in {PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS}:
+                return Decision.ASK
+            return Decision.DENY
+
         # Deny tools without an explicit permission policy.
         if tool.name not in {"read_file", "edit_file"}:
             return Decision.DENY
