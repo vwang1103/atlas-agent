@@ -15,12 +15,16 @@ from atlas_agent.tools.runtime import ToolRuntime
 
 def run_session(client: Anthropic, model: str, runtime: ToolRuntime):
     messages: list[MessageParam] = []
-    print("AtlasAgent • Type exit or quit to leave.")
+    print("AtlasAgent • Type /tools to list tools, or exit or quit to leave.")
     while True:
         try:
             prompt = input("Atlas > ").strip()
             if prompt.lower() in {"exit", "quit"}:
                 return
+            if prompt == "/tools":
+                for schema in runtime.schemas():
+                    print(f"{schema['name']}: {schema['description']}")
+                continue
             if prompt:
                 print(chat(client, model, messages, prompt, runtime))
 

@@ -41,6 +41,7 @@ uv run atlas-cli --help
 uv run atlas-cli
 ```
 
+Type `/tools` to list available tools without calling Claude.
 Try “What time is it in UTC?” Type `exit` or `quit` to end the session.
 
 ## Testing
