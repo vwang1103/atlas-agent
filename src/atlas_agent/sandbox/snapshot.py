@@ -13,6 +13,7 @@ from atlas_agent.workspace import Workspace
 @dataclass(frozen=True)
 class WorkspaceSnapshot:
     """Manifest of a temporary execution workspace."""
+
     root: Path
     files: tuple[str, ...]
     total_bytes: int
