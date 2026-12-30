@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+from atlas_agent.sandbox.contracts import TestRunner
+from atlas_agent.tools.commands import create_run_tests_tool
 from atlas_agent.tools.filesystem import register_filesystem_tools
 from atlas_agent.tools.registry import Tool, ToolRegistry
 from atlas_agent.workspace import Workspace
@@ -17,7 +19,9 @@ def add(arguments: dict) -> str:
     return str(arguments["a"] + arguments["b"])
 
 
-def create_default_registry(workspace: Workspace) -> ToolRegistry:
+def create_default_registry(
+    workspace: Workspace, test_runner: TestRunner | None = None
+) -> ToolRegistry:
     registry = ToolRegistry()
 
     registry.register(
@@ -55,5 +59,8 @@ def create_default_registry(workspace: Workspace) -> ToolRegistry:
     )
 
     register_filesystem_tools(registry, workspace)
+
+    if test_runner is not None:
+        registry.register(create_run_tests_tool(test_runner))
 
     return registry

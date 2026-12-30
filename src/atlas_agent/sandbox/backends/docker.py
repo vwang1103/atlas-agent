@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from atlas_agent.sandbox.backends.unittest_report import DRIVER, ReportOutput
 from atlas_agent.sandbox.contracts import (
     ExecutionResult,
     ExecutionStatus,
@@ -151,16 +152,13 @@ class DockerTestRunner:
             "--no-healthcheck",
             f"--mount=type=bind,source={root},target=/workspace,readonly",
             "--workdir=/workspace",
-            "--env=PYTHONPATH=/workspace:/workspace/src",
             "--entrypoint=python",
             image_id,
+            "-I",
             "-B",
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "tests",
-            "-v",
+            "-c",
+            DRIVER,
+            name,
         ]
 
     def _start_and_capture(
@@ -256,10 +254,10 @@ class DockerTestRunner:
         self,
         snapshot: WorkspaceSnapshot,
         image_id: str,
+        name: str,
         stdout: BoundedOutput,
         stderr: BoundedOutput,
     ) -> tuple[ExecutionStatus, int]:
-        name = self.container_name()
         command = self.build_create_args(snapshot, name, image_id)
         container_id = None
         try:
@@ -275,14 +273,15 @@ class DockerTestRunner:
     def run_tests(self) -> ExecutionResult:
         """Run the fixed suite in a fresh container without a host fallback."""
         started = time.monotonic()
-        stdout = BoundedOutput(self.config.limits.max_output_bytes)
+        name = self.container_name()
+        stdout = ReportOutput(self.config.limits.max_output_bytes, name)
         stderr = BoundedOutput(self.config.limits.max_output_bytes)
         exit_code = None
         try:
             image_id = self.check_available()
             with create_snapshot(self.workspace, self.config) as snapshot:
                 status, exit_code = self._execute_snapshot(
-                    snapshot, image_id, stdout, stderr
+                    snapshot, image_id, name, stdout, stderr
                 )
         except TimeoutError:
             status = ExecutionStatus.TIMED_OUT
@@ -298,7 +297,12 @@ class DockerTestRunner:
             stderr = BoundedOutput(self.config.limits.max_output_bytes)
             stderr.append(str(exc).encode("utf-8", errors="replace"))
 
+        tests_run, tests_passed = stdout.finish()
+        if status is not ExecutionStatus.COMPLETED:
+            tests_run = tests_passed = None
         return ExecutionResult(
+            tests_run=tests_run,
+            tests_passed=tests_passed,
             status=status,
             exit_code=exit_code,
             stdout=stdout.text,
