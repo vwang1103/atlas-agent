@@ -72,7 +72,7 @@ def agent_loop(
         if not calls:
             raise RuntimeError("Missing tool requests")
 
-        results = [runtime.execute(call) for call in calls]
+        results = runtime.execute_batch(calls)
 
         tool_results: list[ToolResultBlockParam] = [
             {
